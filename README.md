@@ -156,4 +156,4 @@ tedx-scheduler/
 
 ## 開發說明
 
-本專題使用 AI（Claude）跟Uede 協助撰寫程式、測試與這份說明文件。
+本專題使用 AI（Claude）跟 Uedu 協助撰寫程式、測試與這份說明文件。

@@ -17,9 +17,13 @@ TEDx 活動流程重排系統的測試（使用 Python 內建的 unittest，不�
   要在 15:10 前結束：演講一開始時間 <= 15:10 - 50 - b。
     休息 15 分鐘（不縮）：演講一最晚 14:05 開始
     休息  5 分鐘（縮到底）：演講一最晚 14:15 開始
+  主持人可以自然帶過 5 分鐘以內的空檔（HOST_GAP_OK = 5）：
+    講者 13:45 到，原流程只空 5 分鐘、15:05 結束 -> 維持原流程，全部順延 5 分鐘
+    講者 13:46 到，原流程會空 6 分鐘 -> 改成提前觀眾互動（演講一 13:55 開始，沒有空檔）
   所以：
     講者 <= 13:40         -> 原流程不用改
-    13:40 < 講者 <= 14:05 -> 提前觀眾互動就能準時
+    13:40 < 講者 <= 13:45 -> 維持原流程，主持人多聊幾分鐘
+    13:45 < 講者 <= 14:05 -> 提前觀眾互動就能準時
     14:05 < 講者 <= 14:15 -> 還要縮短中場休息
     講者 > 14:15          -> 一定超時，最早結束 = 講者時間 + 55 分鐘
 
@@ -129,6 +133,28 @@ class TestBoundaries(unittest.TestCase):
         result = reschedule(to_minutes("13:00"))
         self.assertEqual(result["status"], "no_change")
         self.assertEqual(times(result), ORIGINAL_TIMES)
+
+    def test_small_delay_keeps_original_order(self):
+        # 空檔剛好 5 分鐘：主持人帶過，不改順序
+        result = reschedule(to_minutes("13:45"))
+        self.assertEqual(result["status"], "shifted")
+        self.assertEqual(times(result), [
+            ("開場", "13:30", "13:40"),
+            ("演講一", "13:45", "14:05"),
+            ("觀眾互動", "14:05", "14:20"),
+            ("中場休息", "14:20", "14:35"),
+            ("演講二", "14:35", "14:55"),
+            ("結語", "14:55", "15:05"),
+        ])
+        self.assertEqual(gaps(result), [("13:40", "13:45", 5)])
+
+    def test_six_minute_gap_moves_interaction(self):
+        # 原流程會空 6 分鐘，超過上限，改成提前互動
+        result = reschedule(to_minutes("13:46"))
+        self.assertEqual(result["status"], "reordered")
+        self.assertEqual(times(result)[1], ("觀眾互動", "13:40", "13:55"))
+        self.assertEqual(times(result)[2], ("演講一", "13:55", "14:15"))
+        self.assertEqual(gaps(result), [])
 
     def test_ends_exactly_at_1510_without_cutting_break(self):
         result = reschedule(to_minutes("14:05"))

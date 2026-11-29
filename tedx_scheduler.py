@@ -13,8 +13,10 @@ TEDx 活動流程重排系統
 
 有好幾種排法都能準時結束時，依序比較：
   (1) 休息縮短的分鐘數越少越好（保護觀眾的休息時間）
-  (2) 主持人要撐場的空檔越少越好
+  (2) 主持人要撐場的空檔越少越好；但空檔在 HOST_GAP_OK 分鐘以內，
+      視為主持人可以自然帶過，當作沒有空檔
   (3) 被移動位置的段落越少越好（現場越少改動越好）
+所以講者只晚一點點時，會維持原流程讓主持人多聊幾分鐘，而不是更動順序。
 如果所有排法都會超時，選結束時間最早的那一個。
 
 所有時間在程式內部都用「從 0 點起算的分鐘數」計算，
@@ -26,6 +28,7 @@ import unicodedata
 EVENT_START = "13:30"   # 開場時間（固定）
 LATEST_END = "15:10"    # 活動最晚結束時間
 MIN_BREAK = 5           # 中場休息至少保留的分鐘數
+HOST_GAP_OK = 5         # 主持人可以自然帶過的空檔上限（分鐘）
 LATE_TALK = "演講一"     # 晚到的講者負責的段落
 
 # 原始流程：每一段是一個字典，整份流程是一個串列
@@ -182,6 +185,7 @@ def reschedule(
     start_time=None,
     latest_end=None,
     min_break=MIN_BREAK,
+    host_gap_ok=HOST_GAP_OK,
 ):
     """
     主要函式：輸入講者最早上台時間（分鐘數），回傳重排結果（字典）。
@@ -200,11 +204,17 @@ def reschedule(
             try_order(label, order, earliest_start, program, start_time, latest_end, min_break)
         )
 
+    def counted_gap(plan):
+        # 空檔在可接受範圍內，當作 0（主持人可以自然帶過）
+        if plan["host_gap"] <= host_gap_ok:
+            return 0
+        return plan["host_gap"]
+
     on_time_plans = [plan for plan in plans if plan["on_time"]]
     if on_time_plans:
         best = min(
             on_time_plans,
-            key=lambda plan: (plan["break_cut"], plan["host_gap"], plan["moved"]),
+            key=lambda plan: (plan["break_cut"], counted_gap(plan), plan["moved"]),
         )
     else:
         best = min(

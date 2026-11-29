@@ -1,0 +1,205 @@
+"""
+TEDx 活動流程重排系統的測試（使用 Python 內建的 unittest，不需要另外安裝套件）
+
+執行方式：python -m unittest -v test_tedx_scheduler
+
+原定流程（手算）：
+  開場     13:30-13:40  10 分鐘
+  演講一   13:40-14:00  20 分鐘
+  觀眾互動 14:00-14:15  15 分鐘
+  中場休息 14:15-14:30  15 分鐘
+  演講二   14:30-14:50  20 分鐘
+  結語     14:50-15:00  10 分鐘
+
+手算推導：
+  提前觀眾互動時，互動在 13:40-13:55，演講一最早 13:55 開始。
+  演講一開始後還有：演講一 20 + 休息 b + 演講二 20 + 結語 10 = 50 + b 分鐘。
+  要在 15:10 前結束：演講一開始時間 <= 15:10 - 50 - b。
+    休息 15 分鐘（不縮）：演講一最晚 14:05 開始
+    休息  5 分鐘（縮到底）：演講一最晚 14:15 開始
+  所以：
+    講者 <= 13:40         -> 原流程不用改
+    13:40 < 講者 <= 14:05 -> 提前觀眾互動就能準時
+    14:05 < 講者 <= 14:15 -> 還要縮短中場休息
+    講者 > 14:15          -> 一定超時，最早結束 = 講者時間 + 55 分鐘
+
+下面每個測試的預期值都是依照上面的推導「先手算」出來的，
+不是把程式的輸出抄進來。
+"""
+
+import unittest
+
+from tedx_scheduler import reschedule, to_minutes, to_hhmm, format_report
+
+
+def times(result):
+    """把結果轉成 [(段落, 開始, 結束), ...]，方便和手算的時間表比較。"""
+    return [
+        (row["name"], to_hhmm(row["start"]), to_hhmm(row["end"]))
+        for row in result["plan"]["rows"]
+    ]
+
+
+def gaps(result):
+    return [
+        (to_hhmm(gap["start"]), to_hhmm(gap["end"]), gap["minutes"])
+        for gap in result["gaps"]
+    ]
+
+
+ORIGINAL_TIMES = [
+    ("開場", "13:30", "13:40"),
+    ("演講一", "13:40", "14:00"),
+    ("觀眾互動", "14:00", "14:15"),
+    ("中場休息", "14:15", "14:30"),
+    ("演講二", "14:30", "14:50"),
+    ("結語", "14:50", "15:00"),
+]
+
+
+class TestTimeConversion(unittest.TestCase):
+    def test_valid_times(self):
+        self.assertEqual(to_minutes("13:30"), 13 * 60 + 30)
+        self.assertEqual(to_minutes(" 9:05 "), 9 * 60 + 5)
+        self.assertEqual(to_minutes("14：10"), 14 * 60 + 10)  # 全形冒號
+        self.assertEqual(to_hhmm(13 * 60 + 5), "13:05")
+
+    def test_invalid_times(self):
+        for text in ["14:3", "25:00", "14:60", "abc", "", "14.30", "-1:00", "14:30:00"]:
+            with self.subTest(text=text):
+                with self.assertRaises(ValueError):
+                    to_minutes(text)
+
+
+class TestFourScenarios(unittest.TestCase):
+    """四種主要情境。"""
+
+    def test_1_on_time_no_change(self):
+        result = reschedule(to_minutes("13:40"))
+        self.assertEqual(result["status"], "no_change")
+        self.assertEqual(times(result), ORIGINAL_TIMES)
+        self.assertEqual(gaps(result), [])
+
+    def test_2_move_interaction_earlier(self):
+        result = reschedule(to_minutes("13:55"))
+        self.assertEqual(result["status"], "reordered")
+        self.assertEqual(times(result), [
+            ("開場", "13:30", "13:40"),
+            ("觀眾互動", "13:40", "13:55"),
+            ("演講一", "13:55", "14:15"),
+            ("中場休息", "14:15", "14:30"),
+            ("演講二", "14:30", "14:50"),
+            ("結語", "14:50", "15:00"),
+        ])
+        self.assertEqual(gaps(result), [])
+
+    def test_3_shorten_break(self):
+        result = reschedule(to_minutes("14:10"))
+        self.assertEqual(result["status"], "break_shortened")
+        self.assertEqual(result["plan"]["break_cut"], 5)
+        self.assertEqual(times(result), [
+            ("開場", "13:30", "13:40"),
+            ("觀眾互動", "13:40", "13:55"),
+            ("演講一", "14:10", "14:30"),
+            ("中場休息", "14:30", "14:40"),
+            ("演講二", "14:40", "15:00"),
+            ("結語", "15:00", "15:10"),
+        ])
+        self.assertEqual(gaps(result), [("13:55", "14:10", 15)])
+
+    def test_4_cannot_finish_on_time(self):
+        result = reschedule(to_minutes("14:20"))
+        self.assertEqual(result["status"], "overtime")
+        self.assertEqual(to_hhmm(result["plan"]["end"]), "15:15")
+        self.assertEqual(result["over_minutes"], 5)
+        self.assertEqual(times(result), [
+            ("開場", "13:30", "13:40"),
+            ("觀眾互動", "13:40", "13:55"),
+            ("演講一", "14:20", "14:40"),
+            ("中場休息", "14:40", "14:45"),
+            ("演講二", "14:45", "15:05"),
+            ("結語", "15:05", "15:15"),
+        ])
+
+
+class TestBoundaries(unittest.TestCase):
+    """剛好卡在邊界上的情況。"""
+
+    def test_speaker_early(self):
+        result = reschedule(to_minutes("13:00"))
+        self.assertEqual(result["status"], "no_change")
+        self.assertEqual(times(result), ORIGINAL_TIMES)
+
+    def test_ends_exactly_at_1510_without_cutting_break(self):
+        result = reschedule(to_minutes("14:05"))
+        self.assertEqual(result["status"], "reordered")
+        self.assertEqual(to_hhmm(result["plan"]["end"]), "15:10")
+        self.assertEqual(result["plan"]["break_cut"], 0)
+        self.assertEqual(gaps(result), [("13:55", "14:05", 10)])
+
+    def test_break_cut_to_exactly_minimum(self):
+        result = reschedule(to_minutes("14:15"))
+        self.assertEqual(result["status"], "break_shortened")
+        break_row = [r for r in result["plan"]["rows"] if r["type"] == "break"][0]
+        self.assertEqual(break_row["minutes"], 5)
+        self.assertEqual(to_hhmm(result["plan"]["end"]), "15:10")
+
+    def test_one_minute_over(self):
+        result = reschedule(to_minutes("14:16"))
+        self.assertEqual(result["status"], "overtime")
+        self.assertEqual(to_hhmm(result["plan"]["end"]), "15:11")
+        self.assertEqual(result["over_minutes"], 1)
+
+
+class TestRulesAlwaysHold(unittest.TestCase):
+    """不管講者幾點到，這些規則都不能被打破。"""
+
+    def test_rules_for_every_minute(self):
+        for arrival in range(to_minutes("13:00"), to_minutes("15:30") + 1):
+            with self.subTest(arrival=to_hhmm(arrival)):
+                result = reschedule(arrival)
+                rows = result["plan"]["rows"]
+                by_name = {row["name"]: row for row in rows}
+
+                # 每一段都出現且只出現一次
+                self.assertEqual(sorted(by_name), sorted(n for n, _, _ in ORIGINAL_TIMES))
+                # 開場時間固定
+                self.assertEqual(rows[0]["name"], "開場")
+                self.assertEqual(to_hhmm(rows[0]["start"]), "13:30")
+                # 演講時長完整
+                self.assertEqual(by_name["演講一"]["minutes"], 20)
+                self.assertEqual(by_name["演講二"]["minutes"], 20)
+                # 休息至少 5 分鐘
+                self.assertGreaterEqual(by_name["中場休息"]["minutes"], 5)
+                # 講者不會在到達前上台
+                self.assertGreaterEqual(by_name["演講一"]["start"], arrival)
+                # 段落之間不重疊
+                for before, after in zip(rows, rows[1:]):
+                    self.assertLessEqual(before["end"], after["start"])
+                # 準時與否的判斷和結束時間一致
+                self.assertEqual(result["plan"]["on_time"], rows[-1]["end"] <= to_minutes("15:10"))
+
+
+class TestReasonsAndReport(unittest.TestCase):
+    def test_reasons_for_shortened_break(self):
+        reasons = reschedule(to_minutes("14:10"))["reasons"]
+        self.assertEqual(reasons["開場"], "未變動")
+        self.assertIn("移到演講一之前", reasons["觀眾互動"])
+        self.assertIn("講者最早 14:10 才能上台", reasons["演講一"])
+        self.assertIn("縮短 5 分鐘", reasons["中場休息"])
+        self.assertIn("順延 10 分鐘", reasons["演講二"])
+
+    def test_overtime_reason_does_not_claim_on_time(self):
+        reasons = reschedule(to_minutes("14:20"))["reasons"]
+        self.assertIn("已縮到最短 5 分鐘", reasons["中場休息"])
+        self.assertNotIn("前結束", reasons["中場休息"])
+
+    def test_report_mentions_overtime(self):
+        report = format_report(reschedule(to_minutes("14:20")))
+        self.assertIn("所有排法都會超時", report)
+        self.assertIn("最早能結束：15:15", report)
+        self.assertIn("超時 5 分鐘", report)
+
+
+if __name__ == "__main__":
+    unittest.main()

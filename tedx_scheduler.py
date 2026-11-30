@@ -178,6 +178,56 @@ def try_order(label, order, earliest_start, program, start_time, latest_end, min
     }
 
 
+def check_plan(rows, arrival, program=ORIGINAL_PROGRAM, late_talk=LATE_TALK,
+               start_time=None, min_break=MIN_BREAK):
+    """
+    檢查一份排好的時間表有沒有違反限制條件。
+    回傳違規說明的串列；空串列代表全部通過。
+    （不檢查是否準時：超時是「結果」，不是「違規」，另外用 on_time 判斷。）
+    """
+    if start_time is None:
+        start_time = to_minutes(EVENT_START)
+    problems = []
+
+    # 每一段都要出現，而且只出現一次
+    names = [row["name"] for row in rows]
+    expected = [segment["name"] for segment in program]
+    if sorted(names) != sorted(expected):
+        problems.append(f"段落不完整或重複：{names}")
+        return problems  # 段落都不對，後面的檢查沒有意義
+
+    by_name = {row["name"]: row for row in rows}
+    original = {segment["name"]: segment for segment in program}
+
+    # 開場固定在第一段、時間不變
+    opening = [s["name"] for s in program if s["type"] == "opening"]
+    if opening:
+        if rows[0]["name"] != opening[0] or rows[0]["start"] != start_time:
+            problems.append(f"開場必須是第一段，並在 {to_hhmm(start_time)} 開始")
+
+    for row in rows:
+        # 每一段的長度要和開始、結束時間一致
+        if row["end"] - row["start"] != row["minutes"]:
+            problems.append(f"{row['name']}的時間和長度對不上")
+        # 演講時長完整
+        if row["type"] == "talk" and row["minutes"] != original[row["name"]]["minutes"]:
+            problems.append(f"{row['name']}被縮短了（{row['minutes']} 分鐘）")
+        # 休息至少保留 min_break 分鐘
+        if row["type"] == "break" and row["minutes"] < min_break:
+            problems.append(f"{row['name']}只剩 {row['minutes']} 分鐘，少於 {min_break} 分鐘")
+
+    # 講者不能在最早上台時間之前開始
+    if by_name[late_talk]["start"] < arrival:
+        problems.append(f"{late_talk}在 {to_hhmm(by_name[late_talk]['start'])} 開始，早於講者能上台的時間")
+
+    # 段落之間不能重疊
+    for before, after in zip(rows, rows[1:]):
+        if after["start"] < before["end"]:
+            problems.append(f"{before['name']}和{after['name']}時間重疊")
+
+    return problems
+
+
 def reschedule(
     arrival,
     program=ORIGINAL_PROGRAM,
@@ -200,9 +250,16 @@ def reschedule(
 
     plans = []
     for label, order in build_candidate_orders(program, late_talk):
-        plans.append(
-            try_order(label, order, earliest_start, program, start_time, latest_end, min_break)
+        plan = try_order(label, order, earliest_start, program, start_time, latest_end, min_break)
+        # 每一個候選方案都先通過規則檢查，才有資格被選
+        plan["violations"] = check_plan(
+            plan["rows"], arrival, program, late_talk, start_time, min_break
         )
+        plans.append(plan)
+
+    valid_plans = [plan for plan in plans if not plan["violations"]]
+    if not valid_plans:
+        raise RuntimeError(f"沒有任何方案通過規則檢查：{[p['violations'] for p in plans]}")
 
     def counted_gap(plan):
         # 空檔在可接受範圍內，當作 0（主持人可以自然帶過）
@@ -210,7 +267,7 @@ def reschedule(
             return 0
         return plan["host_gap"]
 
-    on_time_plans = [plan for plan in plans if plan["on_time"]]
+    on_time_plans = [plan for plan in valid_plans if plan["on_time"]]
     if on_time_plans:
         best = min(
             on_time_plans,
@@ -218,7 +275,7 @@ def reschedule(
         )
     else:
         best = min(
-            plans,
+            valid_plans,
             key=lambda plan: (plan["end"], plan["host_gap"], plan["moved"]),
         )
 
@@ -335,6 +392,30 @@ def format_schedule(rows):
     return "\n".join(lines)
 
 
+def format_comparison(result):
+    """把所有候選方案並排比較，標出採用的是哪一個。"""
+    latest = to_hhmm(result["latest_end"])
+    lines = [f"方案比較（最晚 {latest} 結束）："]
+    lines.append(
+        "  " + pad("方案", 16) + pad("結束", 8) + pad("準時", 8)
+        + pad("休息縮短", 10) + pad("主持人空檔", 12) + pad("移動段落", 10) + "規則檢查"
+    )
+    for plan in result["all_plans"]:
+        mark = "→ " if plan is result["plan"] else "  "
+        lines.append(
+            mark
+            + pad(plan["label"], 16)
+            + pad(to_hhmm(plan["end"]), 8)
+            + pad("是" if plan["on_time"] else "否", 8)
+            + pad(f"{plan['break_cut']} 分", 10)
+            + pad(f"{plan['host_gap']} 分", 12)
+            + pad(f"{plan['moved']} 段", 10)
+            + ("通過" if not plan["violations"] else "；".join(plan["violations"]))
+        )
+    lines.append(f"  （→ 是採用的方案；主持人空檔 {HOST_GAP_OK} 分鐘以內視為可自然帶過）")
+    return "\n".join(lines)
+
+
 def format_report(result):
     plan = result["plan"]
     latest = to_hhmm(result["latest_end"])
@@ -362,6 +443,9 @@ def format_report(result):
         lines.append(f"主持人需要撐場：共 {total} 分鐘")
     else:
         lines.append("主持人需要撐場：無")
+
+    lines.append("")
+    lines.append(format_comparison(result))
 
     lines.append("")
     base_by_name = {row["name"]: row for row in result["baseline"]}

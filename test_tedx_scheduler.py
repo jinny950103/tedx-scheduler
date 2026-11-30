@@ -33,7 +33,10 @@ TEDx 活動流程重排系統的測試（使用 Python 內建的 unittest，不�
 
 import unittest
 
-from tedx_scheduler import reschedule, to_minutes, to_hhmm, format_report
+from tedx_scheduler import (
+    reschedule, to_minutes, to_hhmm, format_report, format_comparison, check_plan,
+    lay_out, ORIGINAL_PROGRAM,
+)
 
 
 def times(result):
@@ -225,6 +228,84 @@ class TestReasonsAndReport(unittest.TestCase):
         self.assertIn("所有排法都會超時", report)
         self.assertIn("最早能結束：15:15", report)
         self.assertIn("超時 5 分鐘", report)
+
+
+def good_rows():
+    """原定流程的時間表（一定合法），讓每個測試各自弄壞一個地方。"""
+    return lay_out(ORIGINAL_PROGRAM, {}, 15, to_minutes("13:30"))
+
+
+class TestCheckPlan(unittest.TestCase):
+    """規則檢查函式要能抓到每一種違規。"""
+
+    def test_valid_plan_passes(self):
+        self.assertEqual(check_plan(good_rows(), to_minutes("13:40")), [])
+
+    def test_overlap(self):
+        rows = good_rows()
+        rows[2]["start"] -= 5  # 觀眾互動提早 5 分鐘開始，和演講一重疊
+        rows[2]["end"] -= 5
+        self.assertTrue(any("重疊" in p for p in check_plan(rows, to_minutes("13:40"))))
+
+    def test_talk_shortened(self):
+        rows = good_rows()
+        rows[1]["minutes"] = 15
+        rows[1]["end"] = rows[1]["start"] + 15
+        self.assertTrue(any("演講一被縮短" in p for p in check_plan(rows, to_minutes("13:40"))))
+
+    def test_break_too_short(self):
+        rows = good_rows()
+        rows[3]["minutes"] = 4
+        rows[3]["end"] = rows[3]["start"] + 4
+        self.assertTrue(any("少於 5 分鐘" in p for p in check_plan(rows, to_minutes("13:40"))))
+
+    def test_talk_before_arrival(self):
+        # 原定流程演講一 13:40 開始，但講者 13:50 才到
+        problems = check_plan(good_rows(), to_minutes("13:50"))
+        self.assertTrue(any("早於講者能上台的時間" in p for p in problems))
+
+    def test_opening_moved(self):
+        rows = good_rows()
+        rows[0]["start"] += 5
+        rows[0]["end"] += 5
+        self.assertTrue(any("開場" in p for p in check_plan(rows, to_minutes("13:40"))))
+
+    def test_missing_segment(self):
+        rows = good_rows()[:-1]  # 少了結語
+        self.assertTrue(any("不完整" in p for p in check_plan(rows, to_minutes("13:40"))))
+
+    def test_every_candidate_is_checked(self):
+        for arrival in range(to_minutes("13:00"), to_minutes("15:30") + 1):
+            with self.subTest(arrival=to_hhmm(arrival)):
+                result = reschedule(arrival)
+                for plan in result["all_plans"]:
+                    self.assertIn("violations", plan)
+                self.assertEqual(result["plan"]["violations"], [])
+
+
+class TestComparison(unittest.TestCase):
+    """方案比較表：兩個方案都要列出來，並標出採用哪一個。"""
+
+    def test_both_plans_listed_for_1410(self):
+        result = reschedule(to_minutes("14:10"))
+        by_label = {plan["label"]: plan for plan in result["all_plans"]}
+        self.assertEqual(sorted(by_label), ["原流程", "提前觀眾互動"])
+        # 手算：原流程演講一 14:10-14:30，互動 14:30-14:45，休息縮到 5 分 14:45-14:50，
+        # 演講二 14:50-15:10，結語 15:10-15:20 -> 15:20 結束，超時
+        self.assertEqual(to_hhmm(by_label["原流程"]["end"]), "15:20")
+        self.assertFalse(by_label["原流程"]["on_time"])
+        self.assertEqual(by_label["原流程"]["host_gap"], 30)
+        self.assertEqual(to_hhmm(by_label["提前觀眾互動"]["end"]), "15:10")
+        self.assertTrue(by_label["提前觀眾互動"]["on_time"])
+        self.assertEqual(by_label["提前觀眾互動"]["break_cut"], 5)
+        self.assertEqual(by_label["提前觀眾互動"]["host_gap"], 15)
+        self.assertEqual(by_label["提前觀眾互動"]["moved"], 2)
+
+    def test_table_marks_chosen_plan(self):
+        table = format_comparison(reschedule(to_minutes("14:10")))
+        self.assertIn("→ 提前觀眾互動", table)
+        self.assertIn("  原流程", table)
+        self.assertIn("方案比較", format_report(reschedule(to_minutes("14:10"))))
 
 
 if __name__ == "__main__":

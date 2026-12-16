@@ -2,6 +2,9 @@
 
 Python 期末專題。
 
+**網頁版（可直接點開使用）：<https://jinny950103.github.io/tedx-scheduler-web/>**
+（後台：[#backstage](https://jinny950103.github.io/tedx-scheduler-web/#backstage)，觀眾畫面：[#audience](https://jinny950103.github.io/tedx-scheduler-web/#audience)。排程規則與本 repo 的 Python 版相同，一天 1440 個抵達時間逐一比對結果一致。）
+
 ## 專案簡介
 
 講者在活動開始前臨時通知會晚到時，工作人員需要很快決定哪些段落可以提前、哪些可以縮短，
